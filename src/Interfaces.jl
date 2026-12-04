@@ -92,15 +92,6 @@ Return `strategy`'s aggregation mode.
 function aggregationmode end
 
 """
-    buildnearinteractionsassembler(operator, testspace, trialspace, γ, strategy)
-
-Build the near-interaction assembler a strategy selects.
-
-Implement this for each `AbstractNearInteractionsStrategy` subtype to return its assembler.
-"""
-function buildnearinteractionsassembler end
-
-"""
     isgalerkinsymmetric(operator) -> Bool
 
 Return whether a Galerkin near block is symmetric, allowing one triangle to be mirrored.
@@ -108,6 +99,142 @@ The value form calls `isgalerkinsymmetric(typeof(operator))`. Defaults to `false
 a false symmetry claim would omit required assembly.
 """
 function isgalerkinsymmetric end
+
+# --- Near-interaction assembly -------------------------------------------------------------------
+#
+# `assemblenearinteractions` builds the interactions of an operator, finds the near blocks on the
+# tree and stores them in a format. A kernel family implements the interactions, a storage format
+# the block assembly, and an assembly strategy says which evaluation, format and scheduler to use.
+
+"""
+    buildinteractions(operator, testspace, trialspace, evaluation) -> AbstractInteractions
+
+Build the interactions of `operator` between `testspace` and `trialspace`.
+
+`evaluation` selects how they are evaluated, e.g. a quadrature strategy. Packages providing
+a kernel family implement a method for their operator, space and evaluation types. There is
+no permissive default: an unsupported combination raises an error naming the missing
+method.
+"""
+function buildinteractions end
+
+"""
+    defaultevaluation(operator, testspace, trialspace)
+
+The evaluation to pass to [`buildinteractions`](@ref) when the caller selects none. The
+default is `nothing`, which point kernels take. With BEAST loaded, a BEAST operator defaults
+to `BEAST.defaultquadstrat(operator, testspace, trialspace)`.
+"""
+function defaultevaluation end
+
+"""
+    symmetricentries(interactions) -> Bool
+
+Whether the interaction of test value `i` with trial value `j` equals that of `j` with `i`
+by construction, in the `transpose` sense, not the Hermitian one. The default is `false`.
+
+With BEAST loaded, `H2Factory.BEASTInteractions` are symmetric when the test and trial
+spaces are the same object and [`isgalerkinsymmetric`](@ref) holds for the operator. An
+assembly strategy with [`galerkinsymmetric`](@ref) uses this to evaluate only one triangle
+of the near blocks.
+"""
+function symmetricentries end
+
+"""
+    blockinteractions(interactions, testvalues, trialvalues) -> AbstractInteractions
+
+Prepare `interactions` for repeated evaluation within the block of `testvalues` and
+`trialvalues`.
+
+The prepared data applies to a single test value against exactly `trialvalues`, and to a
+single trial value against exactly `testvalues`; any other request is evaluated through
+`interactions`. Either may be `nothing` when that side is never used. The result accepts
+the original global indices and has the `size` and `eltype` of `interactions`.
+
+The default returns `interactions` unchanged. A backend may return a wrapper that
+precomputes block-dependent data. Such a wrapper may hold mutable scratch and must not be
+shared between concurrent tasks.
+
+With BEAST loaded, `H2Factory.BEASTInteractions` with `BEAST.DoubleNumQStrat` return a
+wrapper that integrates a single test value only over the elements of `trialvalues`, and a
+single trial value only over the elements of `testvalues`. Other quadrature strategies keep
+the default.
+"""
+function blockinteractions end
+
+"""
+    nearvalues(interactions, tree, interactionstrategy) -> (testvalues, trialvalues)
+
+Return the test and trial values of the near blocks of `interactions`.
+
+The default walks `tree` with `nearcriterion(interactionstrategy)`. Interactions that know
+their blocks without the tree add a method; `H2Factory.DummyInteractions` have none and
+never touch the tree.
+"""
+function nearvalues end
+
+"""
+    assembleblocks(interactions, testvalues, trialvalues, format, scheduler; verbose=false)
+
+Evaluate the blocks of `testvalues[i]` against `trialvalues[i]` and store them in `format`.
+
+`scheduler` distributes the blocks over tasks, so `interactions` must support concurrent
+block evaluation. A storage format implements a method for its type.
+"""
+function assembleblocks end
+
+"""
+    assemblesymmetricnearblocks(interactions, selfvalues, testvalues, trialvalues, format, scheduler; verbose=false)
+
+Assemble symmetric interactions (see [`symmetricentries`](@ref)) from their self blocks of
+`selfvalues[k]` against itself and one triangle of off-diagonal blocks of `testvalues[i]`
+against `trialvalues[i]`, and store the symmetric matrix in `format`. Each self block keeps
+its evaluated lower triangle and mirrors it onto the upper one; each off-diagonal block also
+stands for its transpose.
+
+A storage format that supports Galerkin-symmetric assembly implements a method for its type.
+For any other format the call raises an error naming this method.
+"""
+function assemblesymmetricnearblocks end
+
+"""
+    evaluation(strategy::AbstractAssemblyStrategy)
+
+Return the evaluation `strategy` passes to [`buildinteractions`](@ref). The default reads the
+field `evaluation`.
+"""
+function evaluation end
+
+"""
+    format(strategy::AbstractAssemblyStrategy)
+
+Return the stored format `strategy` assembles into. The default reads the field `format`.
+"""
+function format end
+
+"""
+    scheduler(strategy::AbstractAssemblyStrategy)
+
+Return the OhMyThreads scheduler that distributes `strategy`'s assembly work. The default
+reads the field `scheduler`.
+"""
+function scheduler end
+
+"""
+    galerkinsymmetric(strategy::AbstractAssemblyStrategy) -> Bool
+
+Whether `strategy` uses the symmetry of interactions. When it does and
+[`symmetricentries`](@ref) holds for the interactions, near assembly on a single tree
+evaluates the self blocks and the near blocks of one triangle only, and mirrors them into
+the other triangle. A block tree, or interactions without symmetry, are assembled in full;
+with `verbose=true` assembly says so.
+
+The mirrored entries replace the separately evaluated ones, so the result is exactly
+symmetric (in the `transpose` sense) and differs from full assembly by the asymmetry of
+the evaluated entries, e.g. quadrature error. The default is `false`; an
+`H2Factory.AssemblyStrategy` reads its field.
+"""
+function galerkinsymmetric end
 
 # --- Moment storage ------------------------------------------------------------------------------
 #
@@ -300,20 +427,5 @@ The default calls `aggregateleaf!` per leaf. Specialize on `leafbuffer` to batch
 so implementations must filter for leaves.
 """
 function aggregateleafchunk! end
-
-# --- Near-interaction assembly -------------------------------------------------------------------
-#
-# `buildnearinteractionsassembler` selects an assembler; this hook executes it.
-
-"""
-    assemble(assembler::AbstractNearInteractionsAssembler, values, nearvalues, verbose=false)
-    assemble(assembler::AbstractNearInteractionsAssembler, selfvalues, values, nearvalues, verbose=false)
-
-Assemble the near block for the interaction groups supplied by the strategy.
-The five-argument form separates self values; the four-argument form does not.
-Concrete assemblers implement the forms they use. Missing methods raise `MethodError`;
-an intentionally empty assembler must still implement its method.
-"""
-function assemble end
 
 end # module Interfaces

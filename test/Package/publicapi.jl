@@ -105,25 +105,15 @@ const PUBLIC = [
     :assemblemoments!,
     :superspace,
     :assemblymap,
-    # Near-field: a user SELECTS a strategy; an implementer writes an assembler. Same group in the
-    # export block, different audiences, which is why the audience axis exists.
+    # Near-field: a user SELECTS an interaction strategy and assembles; an implementer writes
+    # interactions or a format (the qualified hooks below). Same group in the export block,
+    # different audiences, which is why the audience axis exists.
     :AbstractInteractionStrategy,
     :InteractionStrategy,
-    :AbstractNearInteractionsAssembler,
-    :AbstractNearInteractionsStrategy,
-    :PassThroughNearInteractionsAssembler,
-    :PassThroughNearInteractionsStrategy,
-    :DummyNearInteractionsAssembler,
-    :DummyNearInteractionsStrategy,
-    :RandomNearInteractionsAssembler,
-    :SparseBEASTNearInteractionsAssembler,
-    :BlockBEASTNearInteractionsAssembler,
-    :BlockBEASTNearInteractionsStrategy,
     :nearcriterion,
     :translatingnodesiterator,
     :aggregatenode,
     :aggregationmode,
-    :buildnearinteractionsassembler,
     :assemblenearinteractions,
     :assembleplans,
     # Translation collections: reference implementations and dispatch vocabulary, not end-user
@@ -155,6 +145,32 @@ const QUALIFIED_EXTENSION = [
     # Workspace construction hooks.
     :buildmoments,
     :buildi2ochannel,
+    # Lazily evaluated interactions and the hooks kernel families implement.
+    :AbstractInteractions,
+    :BEASTInteractions,
+    :buildinteractions,
+    :defaultevaluation,
+    :blockinteractions,
+    # Assembly settings for interactions, shared by near and far interactions.
+    :AbstractAssemblyStrategy,
+    :AssemblyStrategy,
+    :evaluation,
+    :format,
+    :scheduler,
+    :AbstractFormat,
+    :SparseFormat,
+    :BlockSparseFormat,
+    :assembleblocks,
+    :nearvalues,
+    # Galerkin-symmetric near assembly: the strategy's consent and the kernel's symmetry.
+    :galerkinsymmetric,
+    :symmetricentries,
+    :assemblesymmetricnearblocks,
+    :DummyEvaluation,
+    :RandomEvaluation,
+    :DummyInteractions,
+    :RandomInteractions,
+    :PointInteractions,
     # The I2O protocol: coupling, modulation and their composition. `applyi2o!` and `applycoupling!`
     # are ORCHESTRATION, not extension points -- stable qualified names a caller may use, but not
     # declared in `Interfaces` and not to be overridden. `applycoupling!` in particular owns the
@@ -273,9 +289,12 @@ const USERFACING = [
     :TrueTensor,
     :PseudoTensor,
     :InteractionStrategy,
-    :PassThroughNearInteractionsStrategy,
-    :DummyNearInteractionsStrategy,
-    :BlockBEASTNearInteractionsStrategy,
+    # Assembly settings a user selects.
+    :AssemblyStrategy,
+    :SparseFormat,
+    :BlockSparseFormat,
+    :DummyEvaluation,
+    :RandomEvaluation,
     Symbol("@efie"),
     Symbol("@mw3Dhypersingular"),
     Symbol("@mw3Dweaklysingular"),
@@ -324,18 +343,10 @@ const IMPLEMENTERFACING = [
     :superspace,
     :assemblymap,
     :AbstractInteractionStrategy,
-    :AbstractNearInteractionsAssembler,
-    :AbstractNearInteractionsStrategy,
-    :PassThroughNearInteractionsAssembler,
-    :DummyNearInteractionsAssembler,
-    :RandomNearInteractionsAssembler,
-    :SparseBEASTNearInteractionsAssembler,
-    :BlockBEASTNearInteractionsAssembler,
     :nearcriterion,
     :translatingnodesiterator,
     :aggregatenode,
     :aggregationmode,
-    :buildnearinteractionsassembler,
     :assemblenearinteractions,
     :assembleplans,
     :I2OTranslationCollection,
@@ -461,16 +472,32 @@ end
         :buildo2ochannels => false,
         :buildi2ochannel => false,
         :schedulinglevels => false,
-        # Near-field strategy. The first two are protocol by OBSERVED downstream extension. The four
-        # accessors have NO downstream methods at all and are protocol by an explicit SUBTYPE
-        # CONTRACT: their documentation promises a strategy need not store its data under a fixed
-        # field name. Both kinds keep their H2Factory defaults, which stay in implementation files.
-        :buildnearinteractionsassembler => true,
+        # Near-field strategy. `isgalerkinsymmetric` is protocol by OBSERVED downstream extension.
+        # The four accessors have NO downstream methods at all and are protocol by an explicit
+        # SUBTYPE CONTRACT: their documentation promises a strategy need not store its data under a
+        # fixed field name. Both kinds keep their H2Factory defaults, which stay in implementation
+        # files.
         :isgalerkinsymmetric => false,
         :nearcriterion => true,
         :translatingnodesiterator => true,
         :aggregatenode => true,
         :aggregationmode => true,
+        # Near-interaction assembly. A kernel family implements the interactions hooks, a storage
+        # format the block assembly, and an assembly strategy layout the four accessors; the
+        # accessors are protocol by the same SUBTYPE CONTRACT as the interaction strategy's. All
+        # keep their H2Factory defaults in implementation files, and none is exported: callers
+        # reach them as `H2Factory.name`.
+        :buildinteractions => false,
+        :defaultevaluation => false,
+        :symmetricentries => false,
+        :blockinteractions => false,
+        :nearvalues => false,
+        :assembleblocks => false,
+        :assemblesymmetricnearblocks => false,
+        :evaluation => false,
+        :format => false,
+        :scheduler => false,
+        :galerkinsymmetric => false,
         # Moment storage. Protocol by observed extension: MLFMA supplies `buildstorer` methods and iFMM a
         # `storetrait`. Both keep their H2Factory defaults, and both had NO documentation before
         # `Interfaces` existed, so their contracts there are written rather than relocated.
@@ -511,11 +538,6 @@ end
         # backend would rather the traversal call it rather than what the backend is. MLFMA supplies
         # three production kernels; a specialization changes performance, never the result.
         :aggregateleafchunk! => false,
-        # Near-interaction assembly: the other half of the near-field protocol, found by the
-        # EXTENSION audit rather than the downstream one. H2BEAST and H2BlockSparse each supply two
-        # methods, and the abstract-typed H2Factory ones have empty bodies, so an assembler that
-        # forgets to implement it silently assembles nothing.
-        :assemble => false,
     )
     for (n, isexported) in migrated
         @test getfield(H2Factory, n) === getfield(H2Factory.Interfaces, n)
